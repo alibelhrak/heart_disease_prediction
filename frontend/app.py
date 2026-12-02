@@ -25,6 +25,10 @@ app.secret_key = os.environ.get("FLASK_SECRET_KEY", "heart-mlops-secret-2024")
 RESULT_STORE: "OrderedDict[str, dict]" = OrderedDict()
 MAX_STORED_RESULTS = int(os.environ.get("MAX_STORED_RESULTS", "50"))
 
+# Uploads above this size are refused with 413 before being read — finding F4
+MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "10"))
+app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_MB * 1024 * 1024
+
 EXPORT_COLS = ["id","age","sex","dataset","cp","trestbps","chol","thalch",
                "oldpeak","prediction","probability_disease","probability_no_disease",
                "risk_level","interpretation","model_used"]
@@ -169,5 +173,13 @@ def health():
     return jsonify({"flask":"ok","fastapi":"ok" if api_ok else "unreachable"})
 
 
+@app.errorhandler(413)
+def upload_too_large(_error):
+    return render_template("upload.html",
+                           error=f"File too large: the limit is {MAX_UPLOAD_MB} MB."), 413
+
+
 if __name__ == "__main__":
-    app.run(debug=True, host="0.0.0.0", port=5000)
+    # Debug (and its interactive console) only when asked for — finding F3
+    app.run(debug=os.environ.get("FLASK_DEBUG") == "1", host=os.environ.get("WEB_HOST", "0.0.0.0"),
+            port=int(os.environ.get("WEB_PORT", "5000")))

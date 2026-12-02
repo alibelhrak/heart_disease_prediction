@@ -3,14 +3,19 @@ FastAPI inference backend.
 Runs on port 8000. Called by the Flask frontend.
 All paths are resolved relative to this file's location (project root).
 """
-import json, joblib, io, math, warnings
+import csv, json, joblib, io, math, os, warnings
 import numpy as np
 warnings.filterwarnings("ignore", message="X does not have valid feature names")
+# Extra cells are detected and reported by has_extra_cells() instead
+warnings.filterwarnings("ignore", message="Length of header or names does not match")
 import pandas as pd
 from pathlib import Path
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, UploadFile, File, HTTPException, Form
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.exceptions import RequestValidationError
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 
 from src import features as F
 from api.schemas import PatientIn
@@ -18,8 +23,10 @@ from api.validation import CSVValidationError, validate_frame
 
 # ── Resolve project root regardless of working directory ──────────────────
 ROOT      = Path(__file__).resolve().parent.parent
-MODEL_DIR = ROOT / "models"
-PROC_DIR  = ROOT / "data" / "processed"
+# HEART_MODEL_DIR / HEART_PROC_DIR let a deployment (and the system tests)
+# point the running API at another set of artifacts without editing code.
+MODEL_DIR = Path(os.environ.get("HEART_MODEL_DIR", ROOT / "models"))
+PROC_DIR  = Path(os.environ.get("HEART_PROC_DIR", ROOT / "data" / "processed"))
 
 # ── Global state ──────────────────────────────────────────────────────────
 MODELS     = {}
@@ -151,6 +158,29 @@ def row_identifier(d: dict, idx: int) -> int:
     return int(val)
 
 
+def has_extra_cells(contents: bytes) -> bool:
+    """True if some row has non-blank cells beyond the header's columns
+    (pandas drops them with index_col=False). Checked here rather than by
+    catching pandas' ParserWarning: warnings.catch_warnings() is process-wide
+    and predict_csv runs in a threadpool."""
+    reader = csv.reader(io.StringIO(contents.decode("utf-8", errors="replace")))
+    try:
+        header = next(reader, [])
+        return any(any(cell.strip() for cell in row[len(header):]) for row in reader)
+    except csv.Error:          # e.g. a cell over csv's 128 kB field limit, which
+        return False           # pandas accepted: only the notice is skipped
+
+
+def echo(value):
+    """A cell value safe to put in a JSON response: blank cells (NaN) and
+    non-finite numbers become None (JSON null) — finding F1."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, np.generic):
+        return echo(value.item())
+    return value
+
+
 def resolve_model(model_name: str):
     """Map "champion" to the champion's name and return (name, model)."""
     if model_name == "champion":
@@ -163,6 +193,24 @@ def resolve_model(model_name: str):
 def score(model, X) -> tuple:
     """Return (prediction, probability of disease) for one encoded row."""
     return int(model.predict(X)[0]), float(model.predict_proba(X)[0][1])
+
+
+def _json_safe(value):
+    """Recursively replace NaN/inf (which JSON cannot carry) with None."""
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    return echo(value)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(_request, exc: RequestValidationError):
+    """422 as FastAPI sends it, but with non-finite inputs made JSON-safe.
+    The default handler echoed 1e309 back as inf and crashed with a 500 —
+    finding F5."""
+    return JSONResponse(status_code=422,
+                        content={"detail": _json_safe(jsonable_encoder(exc.errors()))})
 
 
 @app.get("/")
@@ -180,19 +228,29 @@ def get_models():
 
 
 @app.post("/predict/csv")
-async def predict_csv(file: UploadFile = File(...), model_name: str = Form("champion")):
+def predict_csv(file: UploadFile = File(...), model_name: str = Form("champion")):
+    # A plain `def`, not `async def`: scoring is seconds of CPU work, and
+    # FastAPI runs plain handlers in a threadpool so the event loop (and the
+    # health check) stays responsive — finding F2.
     try:
-        contents = await file.read()
-        df_raw   = pd.read_csv(io.BytesIO(contents))
+        contents = file.file.read()
+        # index_col=False: a trailing comma on every row (common in exports)
+        # must not turn the first column into the index and shift every value
+        # one column left; the positional index keeps row numbers aligned
+        # with the validator's — finding F6.
+        df_raw = pd.read_csv(io.BytesIO(contents), index_col=False).reset_index(drop=True)
     except Exception as e:
         raise HTTPException(400, f"Could not parse CSV: {e}")
 
     model_name, model = resolve_model(model_name)
     df_raw = df_raw.rename(columns=lambda c: str(c).strip())
     try:
-        row_errors, warnings = validate_frame(df_raw)
+        row_errors, notices = validate_frame(df_raw)
     except CSVValidationError as e:
         raise HTTPException(400, str(e))
+    if has_extra_cells(contents):
+        notices.append("Some rows have more cells than the header; "
+                       "the extra cells were ignored.")
 
     results = []
     errors  = []
@@ -208,14 +266,14 @@ async def predict_csv(file: UploadFile = File(...), model_name: str = Form("cham
             results.append({
                 "row_index":              int(idx),
                 "id":                     row_identifier(d, idx),
-                "age":                    d.get("age"),
-                "sex":                    d.get("sex"),
-                "dataset":                d.get("dataset"),
-                "cp":                     d.get("cp"),
-                "trestbps":               d.get("trestbps"),
-                "chol":                   d.get("chol"),
-                "thalch":                 d.get("thalch"),
-                "oldpeak":                d.get("oldpeak"),
+                "age":                    echo(d.get("age")),
+                "sex":                    echo(d.get("sex")),
+                "dataset":                echo(d.get("dataset")),
+                "cp":                     echo(d.get("cp")),
+                "trestbps":               echo(d.get("trestbps")),
+                "chol":                   echo(d.get("chol")),
+                "thalch":                 echo(d.get("thalch")),
+                "oldpeak":                echo(d.get("oldpeak")),
                 "prediction":             pred,
                 "probability_disease":    round(prob, 4),
                 "probability_no_disease": round(1-prob, 4),
@@ -239,7 +297,7 @@ async def predict_csv(file: UploadFile = File(...), model_name: str = Form("cham
         "model_metrics":    metrics,
         "results":          results,
         "errors":           errors,
-        "warnings":         warnings,
+        "warnings":         notices,
     }
 
 

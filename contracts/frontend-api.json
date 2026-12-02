@@ -1,0 +1,76 @@
+{
+  "consumer": "flask-frontend",
+  "provider": "heart-api",
+  "about": "Consumer-driven contract: what the Flask frontend (frontend/app.py, templates/results.html) needs from the FastAPI backend. Response bodies are examples matched by TYPE: every key shown must be present with the same JSON type (int and float are both 'number'); a list is matched item by item against its first example item; an empty object means 'any object'. Paths in 'nullable' may also be null. The provider may add fields; it may not remove or retype these.",
+  "interactions": [
+    {
+      "id": "C-1",
+      "description": "score a CSV with one invalid row and one missing column",
+      "request": {
+        "method": "POST", "path": "/predict/csv",
+        "form": {"model_name": "champion"},
+        "file": "id,age,sex,dataset,cp,trestbps,thalch,oldpeak\n1,63,Male,Cleveland,asymptomatic,145,150,2.3\n2,450,Male,Cleveland,asymptomatic,130,140,1.0\n3,48,Female,Hungarian,atypical angina,,,\n"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "model_used": "XGBoost",
+          "total_patients": 2,
+          "disease_count": 1,
+          "no_disease_count": 1,
+          "high_risk_count": 1,
+          "model_metrics": {},
+          "results": [{
+            "id": 1, "age": 63.0, "sex": "Male", "dataset": "Cleveland",
+            "cp": "asymptomatic", "trestbps": 145.0, "chol": 240.0,
+            "thalch": 150.0, "oldpeak": 2.3,
+            "prediction": 1, "probability_disease": 0.81,
+            "probability_no_disease": 0.19, "risk_level": "High",
+            "interpretation": "High probability of heart disease.",
+            "model_used": "XGBoost"
+          }],
+          "errors": [{"row": 1, "error": "age: 450 is outside the allowed range"}],
+          "warnings": ["Column 'chol' is missing"]
+        },
+        "nullable": ["results[].age", "results[].sex", "results[].dataset", "results[].cp",
+                     "results[].trestbps", "results[].chol", "results[].thalch",
+                     "results[].oldpeak"],
+        "values": {"results[].risk_level": ["High", "Medium", "Low"],
+                   "results[].prediction": [0, 1]}
+      }
+    },
+    {
+      "id": "C-2",
+      "description": "an unknown model is refused with a reason",
+      "request": {
+        "method": "POST", "path": "/predict/csv",
+        "form": {"model_name": "SVM"},
+        "file": "age,sex,cp\n50,Male,asymptomatic\n"
+      },
+      "response": {"status": 400, "body": {"detail": "Unknown model 'SVM'"}}
+    },
+    {
+      "id": "C-3",
+      "description": "a file that is not a usable CSV is refused with a reason",
+      "request": {
+        "method": "POST", "path": "/predict/csv",
+        "form": {"model_name": "champion"},
+        "file": "name,weight\nA,80\n"
+      },
+      "response": {"status": 400, "body": {"detail": "CSV has none of the expected columns"}}
+    },
+    {
+      "id": "C-4",
+      "description": "health check used by /health",
+      "request": {"method": "GET", "path": "/"},
+      "response": {"status": 200, "body": {}}
+    },
+    {
+      "id": "C-5",
+      "description": "model list proxied by /api/models",
+      "request": {"method": "GET", "path": "/models"},
+      "response": {"status": 200,
+                   "body": {"available": ["XGBoost"], "champion": "XGBoost"}}
+    }
+  ]
+}

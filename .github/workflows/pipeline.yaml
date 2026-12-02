@@ -11,9 +11,54 @@ env:
   DOCKER_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/heart-disease-app
 
 jobs:
-  # ── Job 0: Tests + coverage ────────────────────────────────────────────────
-  test:
-    name: Tests & Coverage
+  # ── Job 0: Fast stages, on every supported Python ────────────────────────
+  # pipeline.py runs the stages cheapest-first and stops at the first failure:
+  # guard → static (pylint) → unit → dataflow → functional → integration
+  # (+ coverage gate 85 %) → contract.
+  checks:
+    name: Checks (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Pipeline stages guard → contract
+        run: python pipeline.py --until contract --parallel
+
+      - name: Coverage summary
+        if: always()
+        run: |
+          echo "## Coverage (Python ${{ matrix.python }})" >> "$GITHUB_STEP_SUMMARY"
+          coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY" || true
+          coverage xml || true
+          coverage html || true
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-py${{ matrix.python }}
+          path: |
+            reports/
+            coverage.xml
+            htmlcov/
+          retention-days: 30
+
+  # ── Job 0b: System and acceptance tests (real processes over HTTP) ─────────
+  system-acceptance:
+    name: System & Acceptance
+    needs: checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -26,34 +71,52 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
 
-      - name: Run pytest with branch coverage
-        run: >-
-          pytest --cov --cov-branch
-          --cov-report=term-missing
-          --cov-report=xml
-          --cov-report=html
-          --cov-fail-under=85
+      # Failed tests are rerun twice by tools/rerun.py; a test that passes on
+      # rerun is listed as FLAKY in the job summary instead of hidden.
+      - name: Pipeline stages system → acceptance
+        run: python pipeline.py --only system,acceptance
 
-      - name: Coverage summary
-        if: always()
-        run: |
-          echo "## Test coverage" >> "$GITHUB_STEP_SUMMARY"
-          coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload coverage report
+      - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: coverage-report
-          path: |
-            coverage.xml
-            htmlcov/
+          name: system-acceptance-reports
+          path: reports/
           retention-days: 30
+
+  # ── Job 0c: Mutation testing (slow: main branch and manual runs only) ──────
+  mutation:
+    name: Mutation testing
+    needs: checks
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Mutation score of the validation and feature logic
+        shell: bash            # -eo pipefail: the tool's exit code survives `| tee`
+        run: python tools/mutation.py --workers 2 --min-score 90 | tee mutation.txt
+
+      - name: Mutation summary
+        if: always()
+        run: |
+          echo '## Mutation testing' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          tail -n 40 mutation.txt >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
 
   # ── Job 1: Train & Evaluate ─────────────────────────────────────────────────
   train-and-evaluate:
     name: Train & Evaluate
-    needs: test
+    needs: [checks, system-acceptance]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -132,9 +195,20 @@ jobs:
         run: |
           docker pull ${{ env.DOCKER_IMAGE }}:latest
           docker run -d -p 8000:8000 -p 5000:5000 --name test-app ${{ env.DOCKER_IMAGE }}:latest
-          sleep 20
-          curl -f http://localhost:8000/ || (docker logs test-app && exit 1)
-          echo "Health check passed"
+          # Poll until both services are healthy (up to 90 s) instead of a fixed sleep:
+          # passes as soon as it is ready, fails with the logs if it never is.
+          ready=no
+          for i in $(seq 1 90); do
+            if curl -fsS http://localhost:8000/ > /dev/null && \
+               curl -fsS http://localhost:5000/health | python3 -c \
+                 "import json,sys; sys.exit(json.load(sys.stdin)['fastapi'] != 'ok')"; then
+              ready=yes; echo "Healthy after ${i}s"; break
+            fi
+            sleep 1
+          done
+          if [ "$ready" != yes ]; then docker logs test-app; docker stop test-app; exit 1; fi
+          # The image must not expose the Werkzeug debugger (finding F3)
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:5000/console)" = 404
           docker stop test-app
 
   # ── Job 3: PR comment with results ─────────────────────────────────────────

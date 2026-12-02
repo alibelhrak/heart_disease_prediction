@@ -23,6 +23,21 @@ if str(ROOT) not in sys.path:
 
 from src import features as F  # noqa: E402
 
+# System-test harness (start_system, shared_system, ...) for tests/system and
+# tests/acceptance; fixtures declared in a plugin so both folders can use them.
+pytest_plugins = ["tests.harness"]
+
+LEVELS = ("unit", "dataflow", "functional", "integration", "contract", "system", "acceptance")
+
+
+def pytest_collection_modifyitems(items):
+    """Mark every test with its level, taken from its folder under tests/."""
+    for item in items:
+        parts = Path(str(item.fspath)).relative_to(ROOT / "tests").parts
+        if parts and parts[0] in LEVELS:
+            item.add_marker(getattr(pytest.mark, parts[0]))
+
+
 RAW_COLUMNS = ["id", "age", "sex", "dataset", "cp", "trestbps", "chol", "fbs",
                "restecg", "thalch", "exang", "oldpeak", "slope", "ca", "thal", "num"]
 

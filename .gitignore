@@ -11,3 +11,5 @@ models/*.joblib
 .coverage
 coverage.xml
 htmlcov/
+reports/
+.hypothesis/

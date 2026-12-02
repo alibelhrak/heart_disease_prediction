@@ -66,7 +66,7 @@ python src/train.py                  # trains LR + RF + XGBoost, picks champion
 uvicorn api.main:app --reload --port 8000
 
 # 5. Start Flask frontend (port 5000) — new terminal
-cd frontend && python app.py
+cd frontend && python app.py         # FLASK_DEBUG=1 for the debugger (never in a deployment)
 
 # Open http://localhost:5000
 ```
@@ -81,6 +81,13 @@ docker run -p 8000:8000 -p 5000:5000 heart-disease-app
 # UI  → http://localhost:5000
 # API → http://localhost:8000/docs
 ```
+
+Configuration (environment variables): `API_PORT` / `WEB_PORT` (start.sh, default
+8000 / 5000), `MAX_UPLOAD_MB` (default 10), `MAX_STORED_RESULTS` (default 50),
+`FLASK_SECRET_KEY` (set it in any deployment), `FLASK_DEBUG=1` (development only),
+`HEART_MODEL_DIR` / `HEART_PROC_DIR` (where the API loads its artifacts).
+
+Testing: see [TESTING.md](TESTING.md) — `python pipeline.py` runs every test stage.
 
 ---
 
