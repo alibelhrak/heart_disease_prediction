@@ -34,9 +34,11 @@ the repository to a temporary folder, plants one fault meant for that stage
 (an untagged test, an undefined name, a failing assertion) and checks that
 exactly that stage catches it.
 
-CI (`.github/workflows/pipeline.yaml`) runs guard → contract on Python 3.11
-and 3.12, then system + acceptance, then (outside pull requests) mutation
-testing with a minimum score of 90 %. The Docker smoke test polls the health
+CI: `.github/workflows/tests.yml` runs guard → contract on Python 3.11
+and 3.12, then system + acceptance, then (on `main` and manual runs only)
+mutation testing with a minimum score of 90 %. It runs on every push to a
+branch, and from the Actions tab. `.github/workflows/pipeline.yaml` calls it on
+`main` and on pull requests, before training and the Docker build. The Docker smoke test polls the health
 endpoints instead of sleeping, and checks the debugger console is absent.
 
 ### Tools

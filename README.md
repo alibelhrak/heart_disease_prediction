@@ -145,7 +145,8 @@ heart-disease-mlops/
 │   ├── deployment.yaml
 │   └── service.yaml
 ├── .github/workflows/
-│   └── pipeline.yaml                      ← CI/CD
+│   ├── pipeline.yaml                      ← CI/CD: tests → train → Docker
+│   └── tests.yml                          ← test pipeline, runs on every branch
 ├── mlops_heart_disease_report.pdf         ← Project report
 ├── dvc.yaml
 ├── params.yaml
